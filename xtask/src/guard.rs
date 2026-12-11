@@ -37,11 +37,14 @@ mod tests {
             .collect()
     }
 
-    /// The value of a `run:` key, or `None` for another line.
+    /// The value of a `run:` key, or `None` for another line. An empty
+    /// value is the `defaults: run:` map, not a step.
     fn run_value(line: &str) -> Option<&str> {
         let line = line.trim_start();
         let line = line.strip_prefix("- ").unwrap_or(line).trim_start();
-        line.strip_prefix("run:").map(str::trim)
+        line.strip_prefix("run:")
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
     }
 
     /// The task of a `cargo xtask <task> ...` command line.
@@ -53,7 +56,47 @@ mod tests {
             .flatten()
     }
 
-    /// Each `run:` value of each workflow, with its file and line.
+    /// The values of a one-line matrix list, `key: [a, "b"]`, in `text`.
+    fn matrix_values(text: &str, key: &str) -> Vec<String> {
+        text.lines()
+            .filter_map(|line| {
+                line.trim()
+                    .strip_prefix(key)
+                    .and_then(|rest| rest.strip_prefix(':'))
+                    .map(str::trim)
+                    .and_then(|rest| rest.strip_prefix('['))
+                    .and_then(|rest| rest.strip_suffix(']'))
+            })
+            .flat_map(|list| list.split(','))
+            .map(|item| {
+                item.trim()
+                    .trim_matches(|c| c == '"' || c == '\'')
+                    .to_owned()
+            })
+            .filter(|item| !item.is_empty())
+            .collect()
+    }
+
+    /// A `run:` value with `${{ matrix.<key> }}` replaced by each value of
+    /// the matrix list `<key>`. A value with no matrix key stays as it is.
+    fn expand_matrix(text: &str, value: &str) -> Vec<String> {
+        let Some(start) = value.find("${{ matrix.") else {
+            return vec![value.to_owned()];
+        };
+        let rest = &value[start + "${{ matrix.".len()..];
+        let Some(end) = rest.find("}}") else {
+            return vec![value.to_owned()];
+        };
+        let key = rest[..end].trim();
+        let pattern = &value[start..start + "${{ matrix.".len() + end + 2];
+        matrix_values(text, key)
+            .iter()
+            .map(|item| value.replace(pattern, item))
+            .collect()
+    }
+
+    /// Each `run:` value of each workflow, with its file and line. A matrix
+    /// value gives one entry for each item of the matrix list.
     fn run_steps() -> Vec<(String, String)> {
         workflows()
             .iter()
@@ -62,8 +105,12 @@ mod tests {
                 let name = path.file_name().unwrap().to_string_lossy().into_owned();
                 text.lines()
                     .enumerate()
-                    .filter_map(|(n, line)| {
-                        run_value(line).map(|value| (format!("{name}:{}", n + 1), value.to_owned()))
+                    .filter_map(|(n, line)| run_value(line).map(|value| (n, value)))
+                    .flat_map(|(n, value)| {
+                        let place = format!("{name}:{}", n + 1);
+                        expand_matrix(&text, value)
+                            .into_iter()
+                            .map(move |value| (place.clone(), value))
                     })
                     .collect::<Vec<_>>()
             })
@@ -200,9 +247,16 @@ mod tests {
             Some("cargo xtask test")
         );
         assert_eq!(run_value("  runs-on: ubuntu-latest"), None);
+        assert_eq!(run_value("  run:"), None);
         assert_eq!(xtask_task("cargo xtask clippy"), Some("clippy"));
         assert_eq!(xtask_task("\"cargo xtask e2e\""), Some("e2e"));
         assert_eq!(xtask_task("cargo test"), None);
         assert_eq!(xtask_task("cargo xtask"), None);
+        let text = "matrix:\n  task: [test, \"test-all\"]\n";
+        assert_eq!(
+            expand_matrix(text, "cargo xtask ${{ matrix.task }}"),
+            ["cargo xtask test", "cargo xtask test-all"]
+        );
+        assert_eq!(expand_matrix(text, "cargo xtask fmt"), ["cargo xtask fmt"]);
     }
 }
