@@ -11,6 +11,10 @@ keywords = ["autumn", "llm", "agent", "tool-calling", "plugin"]
 categories = ["web-programming", "web-programming::http-server"]
 exclude = [".github/", "docs/", "CLAUDE.md", "clippy.toml", "proptest-regressions/"]
 
+[workspace]
+# The xtask crate is the task runner. It is not published.
+members = [".", "xtask"]
+
 [features]
 default = []
 # Speak to providers over rustls with the platform verifier instead of
